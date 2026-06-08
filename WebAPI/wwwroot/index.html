@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Monitorizare pompe M43</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Segoe UI, sans-serif; margin: 0; background: #1a2634; color: #ecf0f1; padding: 24px; }
+    h1 { margin-top: 0; }
+    .card { background: #243447; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .pump { text-align: center; padding: 12px; background: #1a2634; border-radius: 6px; }
+    .on { color: #2ecc71; font-weight: bold; }
+    .off { color: #7f8c8d; }
+    .alarm { background: #c0392b; padding: 12px; border-radius: 6px; display: none; }
+    .alarm.show { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 8px; text-align: left; border-bottom: 1px solid #34495e; }
+    .sensor-on { color: #e74c3c; font-weight: bold; }
+    .hint { color: #95a5a6; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>Control pompe M43 – aplicație web</h1>
+  <p class="hint">Date de la <code>GET /api/simulator/latest</code> (actualizare la 1 s). Consumator conform cerințelor proiectului.</p>
+
+  <div id="alarm" class="alarm">ALARMĂ SONORĂ activă (senzor B1 – partea superioară rezervor)</div>
+
+  <div class="card">
+    <h2>Stare curentă</h2>
+    <p><strong>Mod:</strong> <span id="state">—</span> &nbsp;|&nbsp;
+       <strong>Sistem:</strong> <span id="system">—</span> &nbsp;|&nbsp;
+       <strong>Presiune U1:</strong> <span id="pressure">—</span> V &nbsp;|&nbsp;
+       <strong>Rezervor:</strong> <span id="tank">—</span> % &nbsp;|&nbsp;
+       <strong>Y1 evacuare:</strong> <span id="discharge">—</span> %</p>
+    <p class="hint">Senzori: 
+      <span id="b1" class="sensor-on" style="display:none">B1 (sus) </span>
+      <span id="b2" class="sensor-on" style="display:none">B2 (sub consignă) </span>
+      <span id="b3" class="sensor-on" style="display:none">B3 (nivel mare) </span>
+      <span id="b4" class="sensor-on" style="display:none">B4 (nivel mic) </span>
+      <span id="noSensor">—</span>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Pompe M1–M4 (Q = ieșire, H/P = disponibilitate)</h2>
+    <div class="grid" id="pumps"></div>
+  </div>
+
+  <div class="card">
+    <h2>Istoric evenimente</h2>
+    <table>
+      <thead>
+        <tr><th>Ora</th><th>Mod</th><th>Presiune U1</th><th>Pompe ON</th><th>H indisponibil</th><th>Alarmă</th></tr>
+      </thead>
+      <tbody id="history"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const api = '/api/simulator';
+
+    const stateLabels = { Off: 'Oprit', Manual: 'Manual', Auto: 'Automat', Alarm: 'Alarmă', 0: 'Oprit', 1: 'Manual', 2: 'Automat', 3: 'Alarmă' };
+
+    function stateName(v) {
+      return stateLabels[v] ?? v;
+    }
+
+    function pumpsOn(s) {
+      return [s.pump1Running, s.pump2Running, s.pump3Running, s.pump4Running]
+        .map((x, i) => x ? 'M' + (i + 1) : null).filter(Boolean).join(', ') || '—';
+    }
+
+    function pumpsUnavailable(s) {
+      const a = [s.pump1Available, s.pump2Available, s.pump3Available, s.pump4Available];
+      const off = a.map((ok, i) => !ok ? 'H' + (i + 1) : null).filter(Boolean);
+      return off.length ? off.join(', ') : '—';
+    }
+
+    function renderLatest(s) {
+      document.getElementById('state').textContent = stateName(s.state);
+      document.getElementById('system').textContent = s.systemOn ? 'Ein/ON' : 'Aus/OFF';
+      document.getElementById('pressure').textContent = s.pressureVolts.toFixed(1);
+      document.getElementById('tank').textContent = s.tankLevelPercent.toFixed(0);
+      document.getElementById('discharge').textContent = s.dischargePercent.toFixed(0);
+      document.getElementById('alarm').classList.toggle('show', s.alarmActive);
+
+      const sensors = [
+        ['b1', s.b1_SafetyTopActive],
+        ['b2', s.b2_PressureBelowSetpoint],
+        ['b3', s.b3_HighLevel],
+        ['b4', s.b4_LowLevel]
+      ];
+      let any = false;
+      sensors.forEach(([id, on]) => {
+        document.getElementById(id).style.display = on ? 'inline' : 'none';
+        if (on) any = true;
+      });
+      document.getElementById('noSensor').style.display = any ? 'none' : 'inline';
+
+      const names = ['M1','M2','M3','M4'];
+      const run = [s.pump1Running, s.pump2Running, s.pump3Running, s.pump4Running];
+      const avail = [s.pump1Available, s.pump2Available, s.pump3Available, s.pump4Available];
+      document.getElementById('pumps').innerHTML = names.map((n, i) =>
+        `<div class="pump"><div><strong>${n}</strong></div>
+         <div class="${run[i]?'on':'off'}">Q${i+1}: ${run[i]?'ON':'OFF'}</div>
+         <div>H${i+1}: ${avail[i]?'disponibil':'indisponibil (S'+(i+1)+')'}</div></div>`
+      ).join('');
+    }
+
+    function renderHistory(list) {
+      const tbody = document.getElementById('history');
+      const rows = list.slice(-25).reverse();
+      tbody.innerHTML = rows.map(s => {
+        const d = new Date(s.stateChangedDate);
+        return `<tr>
+          <td>${d.toLocaleTimeString()}</td>
+          <td>${stateName(s.state)}</td>
+          <td>${s.pressureVolts.toFixed(1)} V</td>
+          <td>${pumpsOn(s)}</td>
+          <td>${pumpsUnavailable(s)}</td>
+          <td>${s.alarmActive ? 'DA (B1)' : ''}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function refresh() {
+      try {
+        const latestRes = await fetch(api + '/latest');
+        if (latestRes.ok) renderLatest(await latestRes.json());
+        const histRes = await fetch(api);
+        if (histRes.ok) renderHistory(await histRes.json());
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
